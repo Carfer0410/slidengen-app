@@ -2,7 +2,9 @@ import { NextResponse } from "next/server";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const JSZip = require("jszip");
 
+import { buildPresentationDeck } from "@/lib/pptx-builder";
 import type { PresentationPlan } from "@/lib/presentation-types";
+import { VISUAL_STYLE_MAP } from "@/lib/presentation-utils";
 import { enhanceRendererJson, looksLikeRendererJson, type RendererJson } from "@/lib/renderer-json-utils";
 
 export const runtime = "nodejs";
@@ -140,6 +142,17 @@ function looksLikePlan(value: unknown): value is PresentationPlan {
     typeof plan.visualStyle === "string" &&
     Array.isArray(plan.slides)
   );
+}
+
+function resolveVisualStyle(
+  value: unknown,
+  fallback: PresentationPlan["visualStyle"] = "DARK_TECH",
+): PresentationPlan["visualStyle"] {
+  if (typeof value === "string" && value in VISUAL_STYLE_MAP) {
+    return value as PresentationPlan["visualStyle"];
+  }
+
+  return fallback;
 }
 
 function inferSlideType(
@@ -367,17 +380,40 @@ function transformPlanToRendererJson(plan: PresentationPlan): RendererJson {
 
 export async function POST(request: Request) {
   try {
-    applyRuntimePaletteFixes();
-
     const body = await request.json();
     const estilo =
       typeof body?.estilo === "string" ? body.estilo : body?.plan?.visualStyle;
     const jsonData = body?.jsonData;
     const plan = body?.plan;
+    const fileType =
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
-    let rendererJson: RendererJson;
+    let rendererJson: RendererJson | null = null;
 
-    if (looksLikeRendererJson(jsonData)) {
+    if (looksLikePlan(plan)) {
+      const effectivePlan: PresentationPlan = {
+        ...plan,
+        visualStyle: resolveVisualStyle(estilo, plan.visualStyle),
+      };
+
+      try {
+        const { buffer, fileName } = await buildPresentationDeck(effectivePlan);
+        const fileBody = Uint8Array.from(buffer);
+
+        return new NextResponse(fileBody, {
+          status: 200,
+          headers: {
+            "Content-Type": fileType,
+            "Content-Length": String(buffer.byteLength),
+            "Content-Disposition": `attachment; filename="${fileName}"`,
+          },
+        });
+      } catch {
+        rendererJson = transformPlanToRendererJson(effectivePlan);
+      }
+    }
+
+    if (!rendererJson && looksLikeRendererJson(jsonData)) {
       rendererJson = enhanceRendererJson(jsonData, {
         topic: jsonData.titulo_presentacion,
         slideCount: jsonData.slides.length,
@@ -385,24 +421,24 @@ export async function POST(request: Request) {
           typeof jsonData.duracion === "string" ? jsonData.duracion : "Jornada académica",
         audience: "intermediate",
       });
-    } else if (looksLikePlan(plan)) {
-      rendererJson = transformPlanToRendererJson(plan);
-    } else {
+    }
+
+    if (!rendererJson) {
       return NextResponse.json(
         { error: "No se recibio un JSON valido para construir la presentacion." },
         { status: 400 },
       );
     }
 
+    applyRuntimePaletteFixes();
+
     const buffer = await buildPptx(
       rendererJson,
-      typeof estilo === "string" ? estilo : "DARK_TECH",
+      resolveVisualStyle(estilo),
     );
     const sanitizedBuffer = await sanitizePptxBuffer(
       Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer as ArrayBufferLike),
     );
-    const fileType =
-      "application/vnd.openxmlformats-officedocument.presentationml.presentation";
     const fileBuffer = sanitizedBuffer;
     const fileBody = Uint8Array.from(fileBuffer);
     const safeTitle =

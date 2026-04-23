@@ -3,8 +3,107 @@ import PptxGenJS from "pptxgenjs";
 import type { PresentationPlan, PresentationSlide } from "@/lib/presentation-types";
 import { VISUAL_STYLE_MAP, slugifyFilename } from "@/lib/presentation-utils";
 
+type DeckPalette = {
+  background: string;
+  accent: string;
+  text: string;
+  muted: string;
+  surface: string;
+  border: string;
+};
+
 function toPptColor(color: string) {
   return color.replace("#", "");
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function getHeadlineFontSize(text: string, maxSize: number, minSize: number) {
+  const length = text.trim().length;
+
+  if (length > 95) {
+    return minSize;
+  }
+  if (length > 78) {
+    return clamp(maxSize - 4, minSize, maxSize);
+  }
+  if (length > 62) {
+    return clamp(maxSize - 3, minSize, maxSize);
+  }
+  if (length > 46) {
+    return clamp(maxSize - 2, minSize, maxSize);
+  }
+  if (length > 34) {
+    return clamp(maxSize - 1, minSize, maxSize);
+  }
+
+  return maxSize;
+}
+
+function getSupportFontSize(text: string, maxSize: number, minSize: number) {
+  const length = text.trim().length;
+
+  if (length > 360) {
+    return minSize;
+  }
+  if (length > 280) {
+    return clamp(maxSize - 4, minSize, maxSize);
+  }
+  if (length > 220) {
+    return clamp(maxSize - 3, minSize, maxSize);
+  }
+  if (length > 160) {
+    return clamp(maxSize - 2, minSize, maxSize);
+  }
+  if (length > 95) {
+    return clamp(maxSize - 1, minSize, maxSize);
+  }
+
+  return maxSize;
+}
+
+function buildBulletText(bullets: string[]) {
+  return bullets.map((bullet) => `• ${bullet}`).join("\n");
+}
+
+function getBulletLayout(bullets: string[]) {
+  const totalChars = bullets.reduce((sum, bullet) => sum + bullet.length, 0);
+  const longest = bullets.reduce((max, bullet) => Math.max(max, bullet.length), 0);
+
+  if (bullets.length >= 8 || totalChars > 900 || longest > 170) {
+    return { fontSize: 10.5, paraSpaceAfter: 3 };
+  }
+
+  if (bullets.length >= 7 || totalChars > 760 || longest > 145) {
+    return { fontSize: 11.5, paraSpaceAfter: 4 };
+  }
+
+  if (bullets.length >= 6 || totalChars > 620 || longest > 125) {
+    return { fontSize: 12.5, paraSpaceAfter: 5 };
+  }
+
+  if (bullets.length >= 5 || totalChars > 500 || longest > 105) {
+    return { fontSize: 13.5, paraSpaceAfter: 6 };
+  }
+
+  if (bullets.length >= 4 || totalChars > 360 || longest > 82) {
+    return { fontSize: 14.5, paraSpaceAfter: 8 };
+  }
+
+  return { fontSize: 15.5, paraSpaceAfter: 10 };
+}
+
+function getBulletColumns(bullets: string[]) {
+  const totalChars = bullets.reduce((sum, bullet) => sum + bullet.length, 0);
+
+  if (bullets.length < 7 && totalChars < 780) {
+    return [bullets];
+  }
+
+  const midpoint = Math.ceil(bullets.length / 2);
+  return [bullets.slice(0, midpoint), bullets.slice(midpoint)];
 }
 
 function addBackground(
@@ -23,43 +122,92 @@ function addBackground(
     fill: { color: toPptColor(accent) },
   });
   slide.addShape(pptx.ShapeType.rect, {
-    x: 11.9,
+    x: 12.08,
     y: 0,
-    w: 1.43,
+    w: 1.25,
     h: 7.5,
     line: { color: toPptColor(accent), transparency: 100 },
     fill: { color: toPptColor(accent), transparency: 92 },
   });
 }
 
-function addMetaBadge(
-  pptx: PptxGenJS,
+function addTextFit(
   slide: PptxGenJS.Slide,
   text: string,
+  options: Record<string, unknown>,
+) {
+  slide.addText(text, {
+    margin: 0,
+    fit: "shrink",
+    shrinkText: true,
+    valign: "top",
+    ...options,
+  });
+}
+
+function addBulletCard(
+  pptx: PptxGenJS,
+  slide: PptxGenJS.Slide,
+  bullets: string[],
+  palette: DeckPalette,
   x: number,
   y: number,
-  width: number,
-  palette: { accent: string; surface: string; text: string; border: string },
+  w: number,
+  h: number,
+  fillTransparency = 8,
 ) {
   slide.addShape(pptx.ShapeType.roundRect, {
     x,
     y,
-    w: width,
-    h: 0.42,
-    rectRadius: 0.06,
-    line: { color: toPptColor(palette.border), transparency: 20, pt: 1 },
-    fill: { color: toPptColor(palette.surface), transparency: 10 },
+    w,
+    h,
+    rectRadius: 0.05,
+    line: { color: toPptColor(palette.border), transparency: 28, pt: 1 },
+    fill: { color: toPptColor(palette.surface), transparency: fillTransparency },
   });
-  slide.addText(text, {
-    x: x + 0.14,
-    y: y + 0.09,
-    w: width - 0.28,
-    h: 0.2,
+
+  const columns = getBulletColumns(bullets);
+  const layout = getBulletLayout(bullets);
+
+  if (columns.length === 1) {
+    addTextFit(slide, buildBulletText(columns[0] ?? []), {
+      x: x + 0.28,
+      y: y + 0.28,
+      w: w - 0.56,
+      h: h - 0.42,
+      color: toPptColor(palette.text),
+      fontFace: "Aptos",
+      fontSize: layout.fontSize,
+      breakLine: false,
+      paraSpaceAfter: layout.paraSpaceAfter,
+    });
+    return;
+  }
+
+  const gutter = 0.36;
+  const columnWidth = (w - gutter - 0.56) / 2;
+
+  addTextFit(slide, buildBulletText(columns[0] ?? []), {
+    x: x + 0.28,
+    y: y + 0.28,
+    w: columnWidth,
+    h: h - 0.42,
     color: toPptColor(palette.text),
     fontFace: "Aptos",
-    fontSize: 11,
-    bold: true,
-    margin: 0,
+    fontSize: layout.fontSize,
+    breakLine: false,
+    paraSpaceAfter: layout.paraSpaceAfter,
+  });
+  addTextFit(slide, buildBulletText(columns[1] ?? []), {
+    x: x + 0.28 + columnWidth + gutter,
+    y: y + 0.28,
+    w: columnWidth,
+    h: h - 0.42,
+    color: toPptColor(palette.text),
+    fontFace: "Aptos",
+    fontSize: layout.fontSize,
+    breakLine: false,
+    paraSpaceAfter: layout.paraSpaceAfter,
   });
 }
 
@@ -68,358 +216,169 @@ function addCoverSlide(
   slide: PptxGenJS.Slide,
   plan: PresentationPlan,
   data: PresentationSlide,
-  palette: { background: string; accent: string; text: string; muted: string; surface: string; border: string },
+  palette: DeckPalette,
 ) {
   addBackground(pptx, slide, palette.background, palette.accent);
 
   slide.addShape(pptx.ShapeType.ellipse, {
-    x: 8.8,
-    y: 1,
-    w: 3.3,
-    h: 3.3,
+    x: 8.85,
+    y: 0.95,
+    w: 3.15,
+    h: 3.15,
     line: { color: toPptColor(palette.accent), transparency: 100 },
-    fill: { color: toPptColor(palette.accent), transparency: 78 },
+    fill: { color: toPptColor(palette.accent), transparency: 80 },
   });
   slide.addShape(pptx.ShapeType.ellipse, {
-    x: 9.7,
-    y: 3.9,
-    w: 2.2,
-    h: 2.2,
+    x: 9.6,
+    y: 3.8,
+    w: 2.25,
+    h: 2.25,
     line: { color: toPptColor(palette.surface), transparency: 100 },
-    fill: { color: toPptColor(palette.surface), transparency: 8 },
+    fill: { color: toPptColor(palette.surface), transparency: 10 },
   });
 
-  slide.addText(plan.presentationTitle, {
-    x: 0.85,
-    y: 1,
-    w: 7.5,
-    h: 1.4,
+  addTextFit(slide, plan.presentationTitle, {
+    x: 0.88,
+    y: 0.95,
+    w: 7.95,
+    h: 1.5,
     color: toPptColor(palette.text),
     fontFace: "Aptos Display",
-    fontSize: 27,
+    fontSize: getHeadlineFontSize(plan.presentationTitle, 28, 20),
     bold: true,
-    margin: 0,
   });
-  slide.addText(plan.presentationSubtitle, {
-    x: 0.9,
-    y: 2.3,
-    w: 6.8,
-    h: 0.8,
+  addTextFit(slide, plan.presentationSubtitle, {
+    x: 0.92,
+    y: 2.28,
+    w: 7.4,
+    h: 0.62,
     color: toPptColor(palette.muted),
     fontFace: "Aptos",
-    fontSize: 16,
-    margin: 0,
+    fontSize: 15,
   });
 
-  addMetaBadge(pptx, slide, `Audiencia: ${plan.audienceLevel}`, 0.9, 3.25, 1.95, palette);
-  addMetaBadge(pptx, slide, `Estilo: ${plan.visualStyle}`, 3, 3.25, 1.95, palette);
-  addMetaBadge(pptx, slide, `${plan.slides.length} slides`, 5.1, 3.25, 1.5, palette);
-
-  slide.addText("Mensaje de apertura", {
-    x: 0.9,
-    y: 4.2,
-    w: 2.5,
-    h: 0.3,
-    color: toPptColor(palette.accent),
-    fontFace: "Aptos",
-    fontSize: 11,
-    bold: true,
-    margin: 0,
-  });
-  slide.addText(data.keyMessage, {
-    x: 0.9,
-    y: 4.55,
-    w: 5.9,
-    h: 0.9,
-    color: toPptColor(palette.text),
-    fontFace: "Aptos",
-    fontSize: 19,
-    bold: true,
-    margin: 0,
-  });
-  slide.addText(
-    data.bullets.map((bullet) => `• ${bullet}`).join("\n"),
-    {
-      x: 0.95,
-      y: 5.55,
-      w: 5.8,
-      h: 1.15,
-      color: toPptColor(palette.muted),
+  if (data.keyMessage.trim()) {
+    addTextFit(slide, data.keyMessage, {
+      x: 0.92,
+      y: 3.08,
+      w: 7.15,
+      h: 0.88,
+      color: toPptColor(palette.text),
       fontFace: "Aptos",
-      fontSize: 14,
-      breakLine: false,
-      paraSpaceAfter: 9,
-      margin: 0,
-    },
-  );
+      fontSize: getSupportFontSize(data.keyMessage, 18, 14),
+      bold: true,
+    });
+  }
 
-  slide.addText(plan.objective, {
-    x: 8.2,
-    y: 5.45,
-    w: 3.8,
-    h: 0.8,
-    color: toPptColor(palette.text),
-    fontFace: "Aptos",
-    fontSize: 16,
-    italic: true,
-    margin: 0,
-    align: "right",
-  });
+  if (data.bullets.length > 0) {
+    addBulletCard(pptx, slide, data.bullets, palette, 0.9, 4.2, 7.55, 2.1, 10);
+  }
+
+  if (plan.objective.trim()) {
+    slide.addShape(pptx.ShapeType.roundRect, {
+      x: 8.08,
+      y: 5.1,
+      w: 3.8,
+      h: 1.1,
+      rectRadius: 0.06,
+      line: { color: toPptColor(palette.border), transparency: 20, pt: 1 },
+      fill: { color: toPptColor(palette.surface), transparency: 10 },
+    });
+    addTextFit(slide, plan.objective, {
+      x: 8.33,
+      y: 5.34,
+      w: 3.3,
+      h: 0.66,
+      color: toPptColor(palette.text),
+      fontFace: "Aptos",
+      fontSize: getSupportFontSize(plan.objective, 13.5, 11),
+      italic: true,
+      align: "right",
+    });
+  }
 }
 
 function addContentSlide(
   pptx: PptxGenJS,
   slide: PptxGenJS.Slide,
-  plan: PresentationPlan,
   data: PresentationSlide,
   index: number,
-  palette: { background: string; accent: string; text: string; muted: string; surface: string; border: string },
+  palette: DeckPalette,
 ) {
   addBackground(pptx, slide, palette.background, palette.accent);
 
-  slide.addText(`${String(index + 1).padStart(2, "0")}`, {
+  addTextFit(slide, `${String(index + 1).padStart(2, "0")}`, {
     x: 0.82,
-    y: 0.55,
-    w: 0.6,
-    h: 0.35,
+    y: 0.52,
+    w: 0.72,
+    h: 0.28,
     color: toPptColor(palette.accent),
     fontFace: "Aptos",
     fontSize: 12,
     bold: true,
-    margin: 0,
   });
-  slide.addText(data.title, {
+  addTextFit(slide, data.title, {
     x: 0.82,
-    y: 0.95,
-    w: 7,
-    h: 0.7,
+    y: 0.82,
+    w: 10.55,
+    h: 0.72,
     color: toPptColor(palette.text),
     fontFace: "Aptos Display",
-    fontSize: 24,
+    fontSize: getHeadlineFontSize(data.title, 23, 17),
     bold: true,
-    margin: 0,
-  });
-  slide.addText(data.subtitle, {
-    x: 0.84,
-    y: 1.7,
-    w: 7.1,
-    h: 0.5,
-    color: toPptColor(palette.muted),
-    fontFace: "Aptos",
-    fontSize: 14,
-    margin: 0,
   });
 
-  slide.addShape(pptx.ShapeType.roundRect, {
-    x: 0.8,
-    y: 2.35,
-    w: 6.9,
-    h: 4.45,
-    rectRadius: 0.05,
-    line: { color: toPptColor(palette.border), transparency: 30, pt: 1 },
-    fill: { color: toPptColor(palette.surface), transparency: 8 },
-  });
-  slide.addText(
-    data.bullets.map((bullet) => `• ${bullet}`).join("\n"),
-    {
-      x: 1.08,
-      y: 2.8,
-      w: 6.1,
-      h: 3.55,
+  const subtitleHeight = data.subtitle.trim() ? 0.42 : 0;
+
+  if (data.subtitle.trim()) {
+    addTextFit(slide, data.subtitle, {
+      x: 0.84,
+      y: 1.48,
+      w: 10.45,
+      h: 0.42,
+      color: toPptColor(palette.muted),
+      fontFace: "Aptos",
+      fontSize: 13,
+    });
+  }
+
+  const hasKeyMessage = Boolean(data.keyMessage.trim());
+  const keyBoxY = subtitleHeight > 0 ? 2.02 : 1.72;
+  const contentY = hasKeyMessage ? keyBoxY + 0.88 : 2.05;
+  const contentH = hasKeyMessage ? 3.92 : 4.7;
+
+  if (hasKeyMessage) {
+    slide.addShape(pptx.ShapeType.roundRect, {
+      x: 0.82,
+      y: keyBoxY,
+      w: 10.55,
+      h: 0.68,
+      rectRadius: 0.04,
+      line: { color: toPptColor(palette.accent), transparency: 40, pt: 1 },
+      fill: { color: toPptColor(palette.accent), transparency: 86 },
+    });
+    addTextFit(slide, data.keyMessage, {
+      x: 1.05,
+      y: keyBoxY + 0.17,
+      w: 10.05,
+      h: 0.28,
       color: toPptColor(palette.text),
       fontFace: "Aptos",
-      fontSize: 18,
-      breakLine: false,
-      paraSpaceAfter: 14,
-      margin: 0,
-    },
+      fontSize: getSupportFontSize(data.keyMessage, 14, 11.5),
+      bold: true,
+    });
+  }
+
+  addBulletCard(
+    pptx,
+    slide,
+    data.bullets.length > 0 ? data.bullets : [data.keyMessage],
+    palette,
+    0.82,
+    contentY,
+    10.55,
+    contentH,
   );
-
-  slide.addShape(pptx.ShapeType.roundRect, {
-    x: 8.15,
-    y: 1.55,
-    w: 3.55,
-    h: 2.35,
-    rectRadius: 0.05,
-    line: { color: toPptColor(palette.accent), transparency: 40, pt: 1.2 },
-    fill: { color: toPptColor(palette.accent), transparency: 85 },
-  });
-  slide.addText("Idea fuerza", {
-    x: 8.45,
-    y: 1.92,
-    w: 1.5,
-    h: 0.3,
-    color: toPptColor(palette.accent),
-    fontFace: "Aptos",
-    fontSize: 10.5,
-    bold: true,
-    margin: 0,
-  });
-  slide.addText(data.keyMessage, {
-    x: 8.45,
-    y: 2.25,
-    w: 2.8,
-    h: 1.25,
-    color: toPptColor(palette.text),
-    fontFace: "Aptos",
-    fontSize: 16,
-    bold: true,
-    margin: 0,
-  });
-
-  slide.addShape(pptx.ShapeType.roundRect, {
-    x: 8.15,
-    y: 4.2,
-    w: 3.55,
-    h: 2.05,
-    rectRadius: 0.05,
-    line: { color: toPptColor(palette.border), transparency: 25, pt: 1 },
-    fill: { color: toPptColor(palette.surface), transparency: 5 },
-  });
-  slide.addText("Sugerencia visual", {
-    x: 8.45,
-    y: 4.52,
-    w: 2,
-    h: 0.25,
-    color: toPptColor(palette.accent),
-    fontFace: "Aptos",
-    fontSize: 10.5,
-    bold: true,
-    margin: 0,
-  });
-  slide.addText(data.visualIdea, {
-    x: 8.45,
-    y: 4.86,
-    w: 2.85,
-    h: 0.95,
-    color: toPptColor(palette.text),
-    fontFace: "Aptos",
-    fontSize: 14,
-    italic: true,
-    margin: 0,
-  });
-
-  slide.addText(plan.sourceSummary, {
-    x: 0.82,
-    y: 7.02,
-    w: 8,
-    h: 0.22,
-    color: toPptColor(palette.muted),
-    fontFace: "Aptos",
-    fontSize: 9,
-    margin: 0,
-  });
-}
-
-function addClosingSlide(
-  pptx: PptxGenJS,
-  slide: PptxGenJS.Slide,
-  plan: PresentationPlan,
-  data: PresentationSlide,
-  palette: { background: string; accent: string; text: string; muted: string; surface: string; border: string },
-) {
-  addBackground(pptx, slide, palette.background, palette.accent);
-
-  slide.addText(data.title, {
-    x: 0.9,
-    y: 0.95,
-    w: 6,
-    h: 0.8,
-    color: toPptColor(palette.text),
-    fontFace: "Aptos Display",
-    fontSize: 25,
-    bold: true,
-    margin: 0,
-  });
-  slide.addText(data.subtitle, {
-    x: 0.92,
-    y: 1.75,
-    w: 6,
-    h: 0.45,
-    color: toPptColor(palette.muted),
-    fontFace: "Aptos",
-    fontSize: 14,
-    margin: 0,
-  });
-
-  slide.addShape(pptx.ShapeType.roundRect, {
-    x: 0.9,
-    y: 2.45,
-    w: 5.75,
-    h: 3.8,
-    rectRadius: 0.06,
-    line: { color: toPptColor(palette.border), transparency: 30, pt: 1 },
-    fill: { color: toPptColor(palette.surface), transparency: 5 },
-  });
-  slide.addText(data.keyMessage, {
-    x: 1.2,
-    y: 2.85,
-    w: 5.1,
-    h: 0.8,
-    color: toPptColor(palette.text),
-    fontFace: "Aptos",
-    fontSize: 18,
-    bold: true,
-    margin: 0,
-  });
-  slide.addText(
-    data.bullets.map((bullet) => `• ${bullet}`).join("\n"),
-    {
-      x: 1.2,
-      y: 3.8,
-      w: 4.95,
-      h: 1.9,
-      color: toPptColor(palette.text),
-      fontFace: "Aptos",
-      fontSize: 16,
-      breakLine: false,
-      paraSpaceAfter: 13,
-      margin: 0,
-    },
-  );
-
-  slide.addShape(pptx.ShapeType.roundRect, {
-    x: 7.45,
-    y: 1.45,
-    w: 4.15,
-    h: 4.8,
-    rectRadius: 0.06,
-    line: { color: toPptColor(palette.accent), transparency: 40, pt: 1.2 },
-    fill: { color: toPptColor(palette.accent), transparency: 87 },
-  });
-  slide.addText("Decision recomendada", {
-    x: 7.8,
-    y: 2.1,
-    w: 2.6,
-    h: 0.3,
-    color: toPptColor(palette.accent),
-    fontFace: "Aptos",
-    fontSize: 11,
-    bold: true,
-    margin: 0,
-  });
-  slide.addText(plan.objective, {
-    x: 7.8,
-    y: 2.55,
-    w: 3.1,
-    h: 1.1,
-    color: toPptColor(palette.text),
-    fontFace: "Aptos",
-    fontSize: 19,
-    bold: true,
-    margin: 0,
-  });
-  slide.addText(data.visualIdea, {
-    x: 7.8,
-    y: 4.15,
-    w: 3.1,
-    h: 1,
-    color: toPptColor(palette.text),
-    fontFace: "Aptos",
-    fontSize: 14,
-    italic: true,
-    margin: 0,
-  });
 }
 
 export async function buildPresentationDeck(plan: PresentationPlan) {
@@ -442,10 +401,8 @@ export async function buildPresentationDeck(plan: PresentationPlan) {
 
     if (index === 0) {
       addCoverSlide(pptx, slide, plan, slideData, palette);
-    } else if (index === plan.slides.length - 1) {
-      addClosingSlide(pptx, slide, plan, slideData, palette);
     } else {
-      addContentSlide(pptx, slide, plan, slideData, index, palette);
+      addContentSlide(pptx, slide, slideData, index, palette);
     }
 
     if (slideData.speakerNotes.trim()) {

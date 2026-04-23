@@ -3,16 +3,23 @@ import { join } from "node:path";
 
 import { NextResponse } from "next/server";
 
-import type { GenerationRequestPayload } from "@/lib/presentation-types";
-import { enhanceRendererJson } from "@/lib/renderer-json-utils";
+import type {
+  GenerationRequestPayload,
+  StructurePresetId,
+} from "@/lib/presentation-types";
 import {
   estimateGenerationCost,
+  limitContextText,
   normalizePresentationPlan,
+  normalizeLooseBulletList,
 } from "@/lib/presentation-utils";
 
 export const runtime = "nodejs";
 
 const MODEL_NAME = "claude-haiku-4-5-20251001";
+const MIN_SLIDES = 10;
+const MAX_SLIDES = 50;
+const MAX_CONTINUATION_BATCH = 8;
 const SYSTEM_PROMPT = `Eres SlideGen AI, un agente especialista en crear contenido estructurado para presentaciones académicas y técnicas de alta calidad.
 
 REGLAS ABSOLUTAS — PROHIBICIONES:
@@ -36,6 +43,57 @@ FILOSOFÍA DE DISEÑO:
 - El contenido va de lo concreto a lo abstracto, nunca al revés.
 
 OUTPUT: Responde ÚNICAMENTE con JSON válido. Sin markdown, sin explicaciones, sin texto antes o después del JSON.`;
+
+const SEARCH_STOPWORDS = new Set([
+  "para",
+  "como",
+  "esta",
+  "este",
+  "estas",
+  "estos",
+  "sobre",
+  "desde",
+  "hasta",
+  "entre",
+  "clase",
+  "jornada",
+  "modulo",
+  "slides",
+  "slide",
+  "tema",
+  "del",
+  "los",
+  "las",
+  "una",
+  "uno",
+  "con",
+  "sin",
+  "por",
+  "que",
+  "auxiliar",
+  "sistemas",
+  "ceancol",
+]);
+
+const CEANCOL_DRIFT_TERMS = [
+  "apm",
+  "observability",
+  "observabilidad",
+  "sre",
+  "microservices",
+  "microservicios",
+  "datadog",
+  "new relic",
+  "distributed tracing",
+  "trazas distribuidas",
+  "profiler",
+  "profiling",
+];
+
+type FocusedFileExcerpt = {
+  label: string;
+  excerpt: string;
+};
 
 function buildUserPrompt({
   tema,
@@ -110,6 +168,9 @@ REGLAS DEL CONTENIDO:
 - SIEMPRE incluye un slide de receso si la presentación tiene más de 15 slides.
 - Los datos estadísticos que uses deben ser reales y conocidos. Si no estás seguro, usa "aproximadamente" o "se estima".
 - Incluye al menos 1 slide de "datos_curiosos" por cada 10 slides solicitados.
+- Si se solicitan muchos slides, expande el tema en subtemas reales, casos, comparaciones, errores comunes, ejercicios y aplicaciones.
+- PROHIBIDO usar slides genéricos o de relleno como "Punto clave 14", "Idea central 14" o bullets vacíos.
+- Si el contenido no cabe en un slide, crea otro slide útil del mismo tema; nunca resumas con placeholders.
 
 AHORA GENERA EL JSON para ${numSlides} slides sobre "${tema}". Responde SOLO con el JSON.`;
 }
@@ -125,6 +186,251 @@ function buildReferenceQualityAddendum({
 - Evita relleno; cada slide debe enseñar algo concreto sobre ${tema}.
 - Alterna teoría con actividad, reflexión o dato curioso para mantener atención.
 - El cierre debe resumir aprendizajes; la tarea debe conectar con lo siguiente.`;
+}
+
+function resolveStructurePreset(
+  payload: GenerationRequestPayload,
+): StructurePresetId {
+  return payload.structurePreset === "STANDARD"
+    ? "STANDARD"
+    : "CEANCOL_CLASS";
+}
+
+function buildStructurePresetAddendum(payload: GenerationRequestPayload) {
+  if (resolveStructurePreset(payload) !== "CEANCOL_CLASS") {
+    return "";
+  }
+
+  return `ESTRUCTURA CEANCOL OBLIGATORIA:
+- Replica el ritmo pedagógico de una jornada CEANCOL como la presentación modelo de Jornada 1.
+- Mantén una jornada de 08:00 a 13:00 con receso fijo de 10:30 a 11:00.
+- La secuencia base debe parecerse a esta:
+  1. Portada del módulo y jornada.
+  2. Agenda completa con horas, bloques y evidencia.
+  3. Slide "Antes de empezar" con encuadre, meta laboral o pregunta detonante.
+  4-7. Primer bloque teórico: definición central, desglose del concepto, ejemplos del mundo real y aplicación al oficio.
+  8. Taller o actividad guiada con instrucciones, tiempos y entregable.
+  9-15. Desarrollo del segundo bloque temático con comparaciones, casos, línea de tiempo, tabla o dato curioso.
+  16. Receso.
+  17-24. Tercer bloque orientado al trabajo real del auxiliar: clasificaciones, compatibilidad, casos, errores comunes o decisiones prácticas.
+  25. Actividad individual o ejercicio corto.
+  26. Respuestas guiadas, realimentación o resolución comentada.
+  27. Evaluación sumativa de 100 puntos con rúbrica.
+  28. Slide que explique cómo construir o resolver bien la evidencia.
+  29. "Lo que aprendiste hoy" con aprendizajes concretos.
+  30. Tarea para la próxima jornada.
+- Si el usuario pide 28 o 29 slides, fusiona con criterio los slides 25-28, pero SIEMPRE conserva portada, agenda, apertura, taller, receso, evaluación, cierre y tarea.
+- Incluye "momento Ceancol", lenguaje docente claro, analogías del oficio y utilidad laboral visible.
+- Nunca uses la estructura como relleno vacío: cada slide debe tener contenido real del tema solicitado.`;
+}
+
+function buildCeancolPedagogyAddendum(payload: GenerationRequestPayload) {
+  if (resolveStructurePreset(payload) !== "CEANCOL_CLASS") {
+    return "";
+  }
+
+  return `NIVEL PEDAGOGICO CEANCOL:
+- DiseÃ±a para formacion tecnica laboral de Auxiliar de Sistemas, nivel inicial o intermedio basico.
+- Esto debe sentirse como clase sabatina real para docente y estudiantes, no como charla corporativa ni curso de ingenieria avanzada.
+- Cada slide debe servir para explicar, practicar, evaluar, retroalimentar o comunicar algo util en el aula.
+- Prioriza ejemplos de soporte cercanos al oficio: PC de oficina, secretaria, docente, navegador, correo, impresora, WiFi, carpeta compartida, drivers, login, teclado, mouse, pantalla negra, archivos y permisos.
+- Si la guia trae caso detonante, drama de la jornada, analogias del oficio, momento Ceancol, evidencia, rubrica o comunicacion con el usuario, reutilizalos y desarrollalos.
+- Si faltan slides para completar la cantidad pedida, expande con casos guiados, listas de verificacion, errores comunes, preguntas utiles, ejercicios, retroalimentacion y explicacion de la evidencia. No inventes subtemas ajenos al oficio.
+- Evita tecnicismo excesivo. Explica compatibilidad, drivers y versiones con lenguaje sencillo.
+- No uses estadisticas inventadas si la guia no las trae.
+- No menciones herramientas o enfoques avanzados salvo que aparezcan explicitamente en la guia. Evita APM, observabilidad, SRE, microservicios, Datadog, New Relic, tracing distribuido o profiler.
+- Evita comillas dentro de bullets y evita partir una idea en palabras sueltas; cada item debe ser una frase completa y limpia.`;
+}
+
+function buildJourneySpecificCeancolAddendum(
+  payload: GenerationRequestPayload,
+) {
+  if (resolveStructurePreset(payload) !== "CEANCOL_CLASS") {
+    return "";
+  }
+
+  const journeyNumber = extractRequestedJourneyNumber(payload);
+  const normalizedTopic = normalizeSearchText(payload.topic);
+
+  if (journeyNumber !== 2 && !normalizedTopic.includes("capas del problema")) {
+    return "";
+  }
+
+  return `GUIA ESPECIFICA PARA LA JORNADA 2:
+- Debe haber un solo receso y debe aparecer una sola vez, entre 10:30 y 11:00, hacia la mitad de la presentacion.
+- Antes del receso debes cubrir: caso detonante, las cinco capas completas y el taller central de clasificacion de incidentes.
+- No dejes hardware, sistema operativo, aplicacion, red o usuario para despues del receso.
+- Despues del receso debes cubrir: compatibilidad, drivers y versiones sin tecnicismo excesivo; luego la matriz individual de diagnostico; luego la comunicacion con el usuario y el cierre.
+- No agregues slides de dato curioso estadistico ni porcentajes de industria porque esta guia no los pide.
+- No dupliques tablas comparativas, no dupliques slides de receso y no repitas la misma idea con otro titulo.`;
+}
+
+function normalizeSearchText(value: string) {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function splitContextLines(text: string) {
+  return text
+    .replace(/\r/g, "")
+    .split(/\n+/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+}
+
+function extractRequestedJourneyNumber(payload: GenerationRequestPayload) {
+  const source = `${payload.topic}\n${payload.purpose}`;
+  const match = source.match(/jornada\s*0?(\d{1,2})/i);
+
+  if (!match) {
+    return null;
+  }
+
+  const parsed = Number.parseInt(match[1] ?? "", 10);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function buildFocusKeywords(payload: GenerationRequestPayload) {
+  return Array.from(
+    new Set(
+      normalizeSearchText(`${payload.topic} ${payload.purpose}`)
+        .split(" ")
+        .filter(
+          (word) => word.length >= 4 && !SEARCH_STOPWORDS.has(word),
+        ),
+    ),
+  ).slice(0, 10);
+}
+
+function findBestMatchingLineIndex(lines: string[], keywords: string[]) {
+  if (keywords.length === 0) {
+    return -1;
+  }
+
+  let bestIndex = -1;
+  let bestScore = 0;
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const normalizedLine = normalizeSearchText(lines[index]!);
+    const score = keywords.reduce((total, keyword) => {
+      if (!normalizedLine.includes(keyword)) {
+        return total;
+      }
+
+      return total + Math.max(1, Math.min(4, keyword.length - 2));
+    }, 0);
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestIndex = index;
+    }
+  }
+
+  return bestIndex;
+}
+
+function extractFocusedFileExcerpt(
+  payload: GenerationRequestPayload,
+): FocusedFileExcerpt | null {
+  const extractedText = payload.fileContext?.extractedText?.trim();
+
+  if (!extractedText) {
+    return null;
+  }
+
+  const lines = splitContextLines(extractedText);
+
+  if (lines.length === 0) {
+    return null;
+  }
+
+  const journeyNumber = extractRequestedJourneyNumber(payload);
+  let startIndex = -1;
+  let label = "Tema solicitado";
+
+  if (journeyNumber !== null) {
+    const journeyPattern = new RegExp(`\\bjornada\\s*0?${journeyNumber}\\b`);
+    startIndex = lines.findIndex((line) =>
+      journeyPattern.test(normalizeSearchText(line)),
+    );
+
+    if (startIndex >= 0) {
+      label = `Jornada ${journeyNumber}`;
+    }
+  }
+
+  if (startIndex < 0) {
+    const keywords = buildFocusKeywords(payload);
+    startIndex = findBestMatchingLineIndex(lines, keywords);
+  }
+
+  if (startIndex < 0) {
+    return null;
+  }
+
+  let endIndex = lines.findIndex(
+    (line, index) =>
+      index > startIndex &&
+      /^jornada\s*0?\d+\b/.test(normalizeSearchText(line)),
+  );
+
+  if (endIndex < 0 || endIndex - startIndex < 12) {
+    endIndex = Math.min(lines.length, startIndex + 90);
+  }
+
+  return {
+    label,
+    excerpt: limitContextText(
+      lines.slice(Math.max(0, startIndex - 2), endIndex).join("\n"),
+    ),
+  };
+}
+
+function buildFileContextSections(payload: GenerationRequestPayload) {
+  if (!payload.fileContext) {
+    return [] as string[];
+  }
+
+  const sections: string[] = [];
+  const summary = payload.fileContext.summary?.trim();
+
+  if (summary) {
+    sections.push(`RESUMEN DEL ARCHIVO DE APOYO:\n${summary}`);
+  }
+
+  const focusedExcerpt = extractFocusedFileExcerpt(payload);
+
+  if (focusedExcerpt?.excerpt) {
+    sections.push(
+      `USA COMO FUENTE PRINCIPAL ESTA SECCION DEL ARCHIVO (${focusedExcerpt.label}). No mezcles contenido de otras jornadas, capitulos o modulos.`,
+    );
+    sections.push(`TEXTO RELEVANTE DEL ARCHIVO:\n${focusedExcerpt.excerpt}`);
+    return sections;
+  }
+
+  const extractedText = payload.fileContext.extractedText?.trim();
+  if (extractedText) {
+    sections.push(`TEXTO EXTRAIDO DEL ARCHIVO:\n${extractedText}`);
+  }
+
+  return sections;
+}
+
+function buildSupportContextSections(payload: GenerationRequestPayload) {
+  return [
+    buildReferenceQualityAddendum({
+      tema: payload.topic,
+    }),
+    buildStructurePresetAddendum(payload),
+    buildCeancolPedagogyAddendum(payload),
+    buildJourneySpecificCeancolAddendum(payload),
+    ...buildFileContextSections(payload),
+  ].filter(Boolean);
 }
 
 function resolveAudienceDescription(payload: GenerationRequestPayload) {
@@ -158,30 +464,15 @@ function resolveLevel(payload: GenerationRequestPayload) {
 }
 
 function buildPromptSections(payload: GenerationRequestPayload) {
-  const qualityLayer = buildReferenceQualityAddendum({
+  const basePrompt = buildUserPrompt({
     tema: payload.topic,
+    numSlides: payload.slideCount,
+    audiencia: resolveAudienceDescription(payload),
+    nivel: resolveLevel(payload),
+    proposito: payload.purpose,
   });
 
-  if (payload.fileContext?.documentPrompt) {
-    return [payload.fileContext.documentPrompt, qualityLayer];
-  }
-
-  return [
-    buildUserPrompt({
-      tema: payload.topic,
-      numSlides: payload.slideCount,
-      audiencia: resolveAudienceDescription(payload),
-      nivel: resolveLevel(payload),
-      proposito: payload.purpose,
-    }),
-    qualityLayer,
-    payload.fileContext?.summary
-      ? `CONTEXTO ADICIONAL DEL ARCHIVO:\n${payload.fileContext.summary}`
-      : "",
-    payload.fileContext?.extractedText
-      ? `TEXTO EXTRAIDO DEL ARCHIVO:\n${payload.fileContext.extractedText}`
-      : "",
-  ].filter(Boolean);
+  return [basePrompt, ...buildSupportContextSections(payload)].filter(Boolean);
 }
 
 function isValidPayload(value: unknown): value is GenerationRequestPayload {
@@ -214,6 +505,576 @@ type AnthropicResponse = {
     output_tokens?: number;
   };
 };
+
+function clampSlideCount(slideCount: number) {
+  return Math.min(MAX_SLIDES, Math.max(MIN_SLIDES, Math.round(slideCount)));
+}
+
+function getCompletionMaxTokens(slideCount: number) {
+  return Math.max(6000, Math.min(18000, 2400 + clampSlideCount(slideCount) * 260));
+}
+
+function extractGeneratedSlides(rawValue: unknown) {
+  if (!rawValue || typeof rawValue !== "object") {
+    return [] as Array<Record<string, unknown>>;
+  }
+
+  const slides = (rawValue as { slides?: unknown }).slides;
+
+  if (!Array.isArray(slides)) {
+    return [] as Array<Record<string, unknown>>;
+  }
+
+  return slides.filter(
+    (slide): slide is Record<string, unknown> =>
+      Boolean(slide) && typeof slide === "object",
+  );
+}
+
+function readSlideText(
+  slide: Record<string, unknown>,
+  primaryKey: string,
+  secondaryKey?: string,
+) {
+  const primary = slide[primaryKey];
+
+  if (typeof primary === "string" && primary.trim()) {
+    return primary.trim();
+  }
+
+  if (!secondaryKey) {
+    return "";
+  }
+
+  const secondary = slide[secondaryKey];
+  return typeof secondary === "string" ? secondary.trim() : "";
+}
+
+function extractRawSlideBulletCandidates(slide: Record<string, unknown>) {
+  const directBullets = slide.bullets;
+
+  if (Array.isArray(directBullets)) {
+    return directBullets
+      .filter(
+        (bullet): bullet is string | number =>
+          typeof bullet === "string" || typeof bullet === "number",
+      )
+      .map((bullet) => String(bullet).trim())
+      .filter(Boolean);
+  }
+
+  const blocks = (
+    slide.contenido as { bloques?: Array<{ items?: unknown }> } | undefined
+  )?.bloques;
+
+  if (!Array.isArray(blocks)) {
+    return [] as string[];
+  }
+
+  return blocks
+    .flatMap((block) =>
+      Array.isArray(block.items)
+        ? block.items.filter(
+            (item): item is string | number =>
+              typeof item === "string" || typeof item === "number",
+          )
+        : [],
+    )
+    .map((item) => String(item).trim())
+    .filter(Boolean);
+}
+
+function extractSlideBullets(slide: Record<string, unknown>) {
+  return normalizeLooseBulletList(extractRawSlideBulletCandidates(slide), 8);
+}
+
+function hasFragmentedSlideBullets(slide: Record<string, unknown>) {
+  const rawBullets = extractRawSlideBulletCandidates(slide);
+  const normalizedBullets = normalizeLooseBulletList(rawBullets, 12);
+
+  return rawBullets.length >= 6 && rawBullets.length - normalizedBullets.length >= 3;
+}
+
+function hasCeancolDriftContent(
+  slide: Record<string, unknown>,
+  payload: GenerationRequestPayload,
+) {
+  if (resolveStructurePreset(payload) !== "CEANCOL_CLASS") {
+    return false;
+  }
+
+  const normalized = normalizeSearchText(
+    [
+      readSlideText(slide, "title", "titulo"),
+      readSlideText(slide, "subtitle", "subtitulo"),
+      readSlideText(slide, "keyMessage", "mensaje_principal"),
+      readSlideText(slide, "visualIdea", "analogia"),
+      readSlideText(slide, "speakerNotes", "pregunta_reflexion"),
+      ...extractSlideBullets(slide),
+    ].join(" "),
+  );
+
+  return CEANCOL_DRIFT_TERMS.some((term) =>
+    normalized.includes(normalizeSearchText(term)),
+  );
+}
+
+function isGenericPlaceholderText(value: string) {
+  const normalized = value.toLowerCase().trim();
+
+  return (
+    /^punto clave\s+\d+/.test(normalized) ||
+    /^idea central\s+\d+/.test(normalized) ||
+    normalized === "desarrollo del argumento principal" ||
+    normalized === "un hallazgo o argumento principal" ||
+    normalized === "una evidencia o ejemplo concreto" ||
+    normalized === "una consecuencia o recomendación útil" ||
+    normalized === "una consecuencia o recomendacion util" ||
+    normalized === "dato o argumento de soporte" ||
+    normalized === "implicación práctica para la audiencia" ||
+    normalized === "implicacion practica para la audiencia" ||
+    normalized === "resumen del concepto principal" ||
+    normalized === "ejemplo aplicado al contexto" ||
+    normalized === "aplicación práctica para la audiencia" ||
+    normalized === "aplicacion practica para la audiencia"
+  );
+}
+
+function isUsableGeneratedSlide(
+  slide: Record<string, unknown>,
+  payload: GenerationRequestPayload,
+) {
+  const title = readSlideText(slide, "title", "titulo");
+  const subtitle = readSlideText(slide, "subtitle", "subtitulo");
+  const keyMessage = readSlideText(slide, "keyMessage", "mensaje_principal");
+  const visualIdea = readSlideText(slide, "visualIdea", "analogia");
+  const speakerNotes = readSlideText(slide, "speakerNotes", "pregunta_reflexion");
+  const bullets = extractSlideBullets(slide);
+
+  if (!title || !keyMessage) {
+    return false;
+  }
+
+  if (hasFragmentedSlideBullets(slide) || hasCeancolDriftContent(slide, payload)) {
+    return false;
+  }
+
+  if (
+    [title, subtitle, keyMessage, visualIdea, speakerNotes, ...bullets].some(
+      (value) =>
+      value ? isGenericPlaceholderText(value) : false,
+    )
+  ) {
+    return false;
+  }
+
+  return bullets.length >= 2;
+}
+
+function isBreakLikeSlide(slide: Record<string, unknown>) {
+  const haystack = normalizeSearchText(
+    [
+      readSlideText(slide, "title", "titulo"),
+      readSlideText(slide, "subtitle", "subtitulo"),
+      readSlideText(slide, "keyMessage", "mensaje_principal"),
+    ].join(" "),
+  );
+
+  return /\breceso\b|\bpausa\b|\bbreak\b/.test(haystack);
+}
+
+function isJourneyTwoStatSlide(
+  slide: Record<string, unknown>,
+  payload: GenerationRequestPayload,
+) {
+  const journeyNumber = extractRequestedJourneyNumber(payload);
+  const normalizedTopic = normalizeSearchText(payload.topic);
+
+  if (journeyNumber !== 2 && !normalizedTopic.includes("capas del problema")) {
+    return false;
+  }
+
+  const haystack = normalizeSearchText(
+    [
+      readSlideText(slide, "title", "titulo"),
+      readSlideText(slide, "subtitle", "subtitulo"),
+      readSlideText(slide, "keyMessage", "mensaje_principal"),
+      ...extractSlideBullets(slide),
+    ].join(" "),
+  );
+
+  return (
+    haystack.includes("dato curioso") ||
+    haystack.includes("segun estudios") ||
+    haystack.includes("estadisticas de soporte") ||
+    haystack.includes("porcentajes de industria")
+  );
+}
+
+function isTaskLikeSlide(slide: Record<string, unknown>) {
+  const haystack = normalizeSearchText(
+    [
+      readSlideText(slide, "title", "titulo"),
+      readSlideText(slide, "subtitle", "subtitulo"),
+      readSlideText(slide, "keyMessage", "mensaje_principal"),
+    ].join(" "),
+  );
+
+  return (
+    haystack.includes("tarea") ||
+    haystack.includes("proxima jornada") ||
+    haystack.includes("siguiente jornada") ||
+    haystack.includes("proxima sesion")
+  );
+}
+
+function applyCeancolStructuralFilters(
+  slides: Array<Record<string, unknown>>,
+  payload: GenerationRequestPayload,
+) {
+  if (resolveStructurePreset(payload) !== "CEANCOL_CLASS") {
+    return slides;
+  }
+
+  let filteredSlides = slides.filter(
+    (slide) => !isJourneyTwoStatSlide(slide, payload),
+  );
+  const breakSlides = filteredSlides
+    .map((slide, index) => ({ slide, index }))
+    .filter(({ slide }) => isBreakLikeSlide(slide));
+
+  if (breakSlides.length <= 1) {
+    const taskSlides = filteredSlides
+      .map((slide, index) => ({ slide, index }))
+      .filter(({ slide }) => isTaskLikeSlide(slide));
+
+    if (taskSlides.length <= 1) {
+      return filteredSlides;
+    }
+
+    const keepTaskIndex = taskSlides[taskSlides.length - 1]!.index;
+    return filteredSlides.filter(
+      (slide, index) => !isTaskLikeSlide(slide) || index === keepTaskIndex,
+    );
+  }
+
+  const midpoint = Math.floor(filteredSlides.length / 2);
+  const keepBreakIndex =
+    breakSlides.reduce((best, candidate) => {
+      if (
+        Math.abs(candidate.index - midpoint) < Math.abs(best.index - midpoint)
+      ) {
+        return candidate;
+      }
+
+      return best;
+    }).index;
+
+  filteredSlides = filteredSlides.filter(
+    (slide, index) => !isBreakLikeSlide(slide) || index === keepBreakIndex,
+  );
+
+  const taskSlides = filteredSlides
+    .map((slide, index) => ({ slide, index }))
+    .filter(({ slide }) => isTaskLikeSlide(slide));
+
+  if (taskSlides.length <= 1) {
+    return filteredSlides;
+  }
+
+  const keepTaskIndex = taskSlides[taskSlides.length - 1]!.index;
+  return filteredSlides.filter(
+    (slide, index) => !isTaskLikeSlide(slide) || index === keepTaskIndex,
+  );
+}
+
+function normalizeUsableSlides(
+  slides: Array<Record<string, unknown>>,
+  payload: GenerationRequestPayload,
+) {
+  const seenTitles = new Set<string>();
+  const uniqueSlides = slides.filter((slide) => {
+    if (!isUsableGeneratedSlide(slide, payload)) {
+      return false;
+    }
+
+    const title = readSlideText(slide, "title", "titulo")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!title || seenTitles.has(title)) {
+      return false;
+    }
+
+    seenTitles.add(title);
+    return true;
+  });
+
+  return applyCeancolStructuralFilters(uniqueSlides, payload);
+}
+
+function replaceSlidesInRawJson(
+  rawValue: unknown,
+  slides: Array<Record<string, unknown>>,
+) {
+  const raw =
+    rawValue && typeof rawValue === "object"
+      ? (rawValue as Record<string, unknown>)
+      : {};
+
+  return {
+    ...raw,
+    slides,
+  };
+}
+
+function buildSlidesDigest(slides: Array<Record<string, unknown>>) {
+  return slides
+    .map((slide, index) => {
+      const number =
+        typeof slide.numero === "number" ? slide.numero : index + 1;
+      const title = readSlideText(slide, "title", "titulo") || `Slide ${number}`;
+      const subtitle = readSlideText(slide, "subtitle", "subtitulo");
+      return `${number}. ${title}${subtitle ? ` — ${subtitle}` : ""}`;
+    })
+    .join("\n");
+}
+
+function buildCeancolContinuationSlotHint(
+  payload: GenerationRequestPayload,
+  startNumber: number,
+  endNumber: number,
+  totalSlides: number,
+) {
+  if (resolveStructurePreset(payload) !== "CEANCOL_CLASS") {
+    return "";
+  }
+
+  const hints: string[] = [];
+
+  for (let slideNumber = startNumber; slideNumber <= endNumber; slideNumber += 1) {
+    const distanceFromEnd = totalSlides - slideNumber;
+
+    if (distanceFromEnd === 0) {
+      hints.push(
+        `- Slide ${slideNumber}: tarea clara para la proxima jornada o puente al siguiente bloque.`,
+      );
+      continue;
+    }
+
+    if (distanceFromEnd === 1) {
+      hints.push(
+        `- Slide ${slideNumber}: cierre de aprendizajes concretos o "lo que aprendiste hoy".`,
+      );
+      continue;
+    }
+
+    if (distanceFromEnd === 2) {
+      hints.push(
+        `- Slide ${slideNumber}: explicacion de como resolver bien la evidencia, o resolucion comentada si ya hubo ejercicio individual.`,
+      );
+      continue;
+    }
+
+    if (distanceFromEnd === 3) {
+      hints.push(
+        `- Slide ${slideNumber}: evaluacion sumativa con criterios o rubrica claros.`,
+      );
+      continue;
+    }
+
+    if (distanceFromEnd === 4) {
+      hints.push(
+        `- Slide ${slideNumber}: actividad individual, matriz, caso o ejercicio corto antes del cierre.`,
+      );
+    }
+  }
+
+  if (hints.length === 0) {
+    return "";
+  }
+
+  return `TRAMO CEANCOL ESPERADO:\n${hints.join("\n")}`;
+}
+
+function buildContinuationPrompt(
+  payload: GenerationRequestPayload,
+  existingSlides: Array<Record<string, unknown>>,
+  batchSize: number,
+) {
+  const totalSlides = clampSlideCount(payload.slideCount);
+  const startNumber = existingSlides.length + 1;
+  const endNumber = Math.min(totalSlides, existingSlides.length + batchSize);
+
+  return [
+    `Continua la misma presentacion sobre "${payload.topic}".`,
+    `Ya existen ${existingSlides.length} slides validos.`,
+    `Necesito generar los slides ${startNumber} al ${endNumber} para completar un total de ${totalSlides}.`,
+    "Cada slide nuevo debe aportar contenido real, util para docente y estudiantes.",
+    ...buildSupportContextSections(payload),
+    buildCeancolContinuationSlotHint(payload, startNumber, endNumber, totalSlides),
+    resolveStructurePreset(payload) === "CEANCOL_CLASS"
+      ? "Mantén la estructura CEANCOL de jornada: apertura, bloques teóricos aplicados, taller, receso, evaluación, cierre y tarea según el tramo que falte."
+      : "",
+    'PROHIBIDO usar titulos o bullets genéricos como "Punto clave 14", "Idea central", "Dato o argumento de soporte" o similares.',
+    "PROHIBIDO inventar estadisticas, herramientas avanzadas o subtemas que no esten respaldados por la guia.",
+    "Si una idea necesita varias lineas, escribe un bullet completo; no fragmentes la frase en palabras sueltas ni uses comillas internas.",
+    "No repitas titulos ya cubiertos y no cierres la presentacion antes del ultimo tramo.",
+    "Si necesitas mas espacio, divide el tema en subtemas, ejemplos, casos, errores frecuentes, comparaciones o ejercicios concretos.",
+    "Devuelve SOLO JSON valido con esta estructura:",
+    JSON.stringify(
+      {
+        slides: [
+          {
+            numero: startNumber,
+            title: "string",
+            subtitle: "string",
+            keyMessage: "string",
+            bullets: ["string", "string", "string"],
+            visualIdea: "string",
+            speakerNotes: "string",
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    "Slides ya cubiertos:",
+    buildSlidesDigest(existingSlides),
+    payload.fileContext?.summary
+      ? `Resumen del archivo de apoyo:\n${payload.fileContext.summary}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+async function requestAnthropicCompletion(
+  promptSections: string[],
+  slideCount: number,
+) {
+  const response = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": process.env.ANTHROPIC_API_KEY!,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({
+      model: MODEL_NAME,
+      max_tokens: getCompletionMaxTokens(slideCount),
+      temperature: 0,
+      system: SYSTEM_PROMPT,
+      messages: [
+        {
+          role: "user",
+          content: promptSections.join("\n\n"),
+        },
+      ],
+    }),
+  });
+
+  const data = (await response.json()) as AnthropicResponse;
+
+  if (!response.ok) {
+    throw new Error(
+      data.error?.message ||
+        "Anthropic no pudo procesar la solicitud de generación.",
+    );
+  }
+
+  const rawText = data.content?.[0]?.text?.trim() ?? "";
+
+  if (!rawText) {
+    throw new Error("Claude no devolvio contenido util para la presentacion.");
+  }
+
+  return {
+    rawText,
+    usage: {
+      inputTokens: data.usage?.input_tokens ?? 0,
+      outputTokens: data.usage?.output_tokens ?? 0,
+    },
+  };
+}
+
+async function completeMissingSlides(
+  rawJson: unknown,
+  payload: GenerationRequestPayload,
+  usageTotals: { inputTokens: number; outputTokens: number },
+) {
+  let mergedJson = replaceSlidesInRawJson(
+    rawJson,
+    normalizeUsableSlides(extractGeneratedSlides(rawJson), payload).slice(
+      0,
+      payload.slideCount,
+    ),
+  );
+  let slides = extractGeneratedSlides(mergedJson);
+  let attempts = 0;
+  const maxAttempts = Math.max(
+    6,
+    Math.ceil(payload.slideCount / MAX_CONTINUATION_BATCH) + 1,
+  );
+
+  while (slides.length < payload.slideCount && attempts < maxAttempts) {
+    const remaining = payload.slideCount - slides.length;
+    const batchSize = Math.min(MAX_CONTINUATION_BATCH, remaining);
+    const continuationPrompt = buildContinuationPrompt(payload, slides, batchSize);
+    const continuation = await requestAnthropicCompletion(
+      [continuationPrompt],
+      batchSize + 2,
+    );
+
+    usageTotals.inputTokens += continuation.usage.inputTokens;
+    usageTotals.outputTokens += continuation.usage.outputTokens;
+
+    const continuationJson = await parseClaudeJson(continuation.rawText);
+    const newSlides = normalizeUsableSlides(
+      extractGeneratedSlides(continuationJson),
+      payload,
+    )
+      .filter((slide) => {
+        const title = readSlideText(slide, "title", "titulo")
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/\s+/g, " ")
+          .trim();
+
+        return !slides.some((existingSlide) => {
+          const existingTitle = readSlideText(existingSlide, "title", "titulo")
+            .toLowerCase()
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .replace(/\s+/g, " ")
+            .trim();
+
+          return existingTitle === title;
+        });
+      })
+      .slice(0, batchSize);
+
+    if (newSlides.length === 0) {
+      break;
+    }
+
+    mergedJson = replaceSlidesInRawJson(
+      mergedJson,
+      normalizeUsableSlides([...slides, ...newSlides], payload).slice(
+        0,
+        payload.slideCount,
+      ),
+    );
+    slides = extractGeneratedSlides(mergedJson);
+    attempts += 1;
+  }
+
+  return mergedJson;
+}
 
 function extractJsonSlice(rawText: string) {
   const jsonStart = rawText.indexOf("{");
@@ -993,14 +1854,19 @@ export async function POST(request: Request) {
       );
     }
 
-    const payload = await request.json();
+    const rawPayload = await request.json();
 
-    if (!isValidPayload(payload)) {
+    if (!isValidPayload(rawPayload)) {
       return NextResponse.json(
         { error: "El body de /api/generate no tiene el formato esperado." },
         { status: 400 },
       );
     }
+
+    const payload: GenerationRequestPayload = {
+      ...rawPayload,
+      slideCount: clampSlideCount(rawPayload.slideCount),
+    };
 
     const estimate = estimateGenerationCost({
       ...payload,
@@ -1009,60 +1875,35 @@ export async function POST(request: Request) {
 
     const promptSections = buildPromptSections(payload);
 
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": process.env.ANTHROPIC_API_KEY,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model: "claude-haiku-4-5-20251001",
-        max_tokens: 6000,
-        temperature: 0,
-        system: SYSTEM_PROMPT,
-        messages: [
-          {
-            role: "user",
-            content: promptSections.join("\n\n"),
-          },
-        ],
-      }),
-    });
+    const initialGeneration = await requestAnthropicCompletion(
+      promptSections,
+      payload.slideCount,
+    );
+    const usageTotals = {
+      inputTokens: initialGeneration.usage.inputTokens,
+      outputTokens: initialGeneration.usage.outputTokens,
+    };
 
-    const data = (await response.json()) as AnthropicResponse;
+    let rawJson = await parseClaudeJson(initialGeneration.rawText);
+    rawJson = await completeMissingSlides(rawJson, payload, usageTotals);
 
-    if (!response.ok) {
+    const generatedSlides = extractGeneratedSlides(rawJson);
+
+    if (generatedSlides.length < payload.slideCount) {
       return NextResponse.json(
         {
-          error:
-            data.error?.message ||
-            "Anthropic no pudo procesar la solicitud de generación.",
+          error: `Solo se pudieron generar ${generatedSlides.length} slides con contenido real de ${payload.slideCount} solicitados. No se devolvieron slides de relleno. Intenta reducir la cantidad o vuelve a generar.`,
         },
-        { status: response.status || 502 },
-      );
-    }
-
-    const rawText = data.content?.[0]?.text?.trim() ?? "";
-
-    if (!rawText) {
-      return NextResponse.json(
-        { error: "Claude no devolvio contenido util para la presentacion." },
         { status: 502 },
       );
     }
 
-    const rawJson = await parseClaudeJson(rawText);
-    const enhancedJson = enhanceRendererJson(rawJson, payload);
-    const plan = normalizePresentationPlan(enhancedJson, payload);
+    const plan = normalizePresentationPlan(rawJson, payload);
 
     return NextResponse.json({
-      jsonData: enhancedJson,
+      jsonData: rawJson,
       plan,
-      usage: {
-        inputTokens: data.usage?.input_tokens ?? 0,
-        outputTokens: data.usage?.output_tokens ?? 0,
-      },
+      usage: usageTotals,
       estimate,
       model: MODEL_NAME,
     });

@@ -6,6 +6,8 @@ export type VisualStyleId =
   | "MODERN_TECH"
   | "MINIMAL";
 
+export type StructurePresetId = "STANDARD" | "CEANCOL_CLASS";
+
 export type ParsedFileStatus = "parsed" | "preview_only";
 
 export interface ParsedFileContext {
@@ -18,6 +20,7 @@ export interface ParsedFileContext {
 }
 
 export interface PresentationSlide {
+  kind?: string;
   title: string;
   subtitle: string;
   keyMessage: string;
@@ -44,6 +47,7 @@ export interface GenerationRequestPayload {
   audienceDescription?: string;
   level?: string;
   visualStyle: VisualStyleId;
+  structurePreset?: StructurePresetId;
   fileContext?: ParsedFileContext | null;
 }
 

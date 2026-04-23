@@ -25,6 +25,9 @@ INSTRUCCIONES DE ANÁLISIS:
 4. Extrae definiciones, ejemplos, pasos y datos que puedan visualizarse en slides.
 5. NUNCA amplíes con información externa no confirmada. Solo usa lo que está en el documento.
 6. Si el documento es muy extenso y no cabe en ${numSlides} slides sin perder calidad, prioriza los conceptos más importantes y menciona en el slide de cierre qué temas quedaron fuera.
+7. Debes entregar exactamente ${numSlides} slides útiles y con contenido real; no uses títulos genéricos, placeholders ni bullets vacíos.
+8. Si necesitas repartir mejor el contenido, divide el tema en subtemas reales, comparaciones, ejemplos, casos y actividades pertinentes al documento.
+9. Usa el documento como base de apoyo, pero enfócate solo en el tema o jornada que pida el usuario en el prompt principal. No resumas todo el módulo si el usuario pide una sola clase.
 
 TEMA DETECTADO: (infiere del documento)
 AUDIENCIA SUGERIDA: (infiere del tono y complejidad del documento)
@@ -41,7 +44,7 @@ export async function POST(request: Request) {
       typeof numSlidesValue === "string" ? Number(numSlidesValue) : NaN;
     const numSlides =
       Number.isFinite(parsedNumSlides) && parsedNumSlides >= 1
-        ? Math.round(parsedNumSlides)
+        ? Math.min(50, Math.max(10, Math.round(parsedNumSlides)))
         : 10;
 
     if (!file || typeof file !== "object" || !("arrayBuffer" in file)) {

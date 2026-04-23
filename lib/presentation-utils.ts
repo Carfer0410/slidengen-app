@@ -24,6 +24,8 @@ type VisualStyleTemplate = {
 const ESTIMATED_HAIKU_INPUT_USD_PER_MILLION = 1;
 const ESTIMATED_HAIKU_OUTPUT_USD_PER_MILLION = 5;
 const MAX_FILE_CONTEXT_CHARS = 7000;
+const MIN_SLIDES = 10;
+const MAX_SLIDES = 50;
 
 export const VISUAL_STYLE_OPTIONS: VisualStyleTemplate[] = [
   {
@@ -84,41 +86,174 @@ export const VISUAL_STYLE_MAP = Object.fromEntries(
   VISUAL_STYLE_OPTIONS.map((style) => [style.id, style]),
 ) as Record<VisualStyleId, VisualStyleTemplate>;
 
-function toSentence(value: unknown, fallback: string) {
+function trimAtWordBoundary(value: string, maxChars: number) {
+  if (value.length <= maxChars) {
+    return value;
+  }
+
+  const sliced = value.slice(0, maxChars).trim();
+  const lastSpace = sliced.lastIndexOf(" ");
+
+  if (lastSpace > Math.max(20, Math.floor(maxChars * 0.65))) {
+    return sliced.slice(0, lastSpace).trim();
+  }
+
+  return sliced;
+}
+
+function toSentence(value: unknown, fallback: string, maxChars = 220) {
   if (typeof value !== "string") {
     return fallback;
   }
 
   const clean = value.replace(/\s+/g, " ").trim();
-  return clean || fallback;
+  if (!clean) {
+    return fallback;
+  }
+
+  const limited = trimAtWordBoundary(clean, maxChars);
+  return limited || fallback;
 }
 
-function toBulletList(value: unknown, index: number) {
+function toBulletList(value: unknown) {
+  return normalizeLooseBulletList(value);
+}
+
+function looksLikeStructuredLabel(value: string) {
+  const normalized = value.trim();
+
+  return (
+    /^\d{1,2}:\d{2}/.test(normalized) ||
+    /^\d+[\).:-]/.test(normalized) ||
+    /^(paso|pregunta|criterio|respuesta|caso|equipo|tiempo|entrega|bloque)\b/i.test(
+      normalized,
+    ) ||
+    /^[A-ZÁÉÍÓÚÜÑ0-9 /:+.-]{4,28}$/.test(normalized)
+  );
+}
+
+function sanitizeLooseListEntry(value: unknown) {
+  if (typeof value !== "string" && typeof value !== "number") {
+    return "";
+  }
+
+  return String(value)
+    .replace(/[â€œâ€]/g, '"')
+    .replace(/[â€˜â€™]/g, "'")
+    .replace(/\u00A0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function looksLikeLooseFragment(value: string) {
+  const normalized = value.replace(/^["']+|["']+$/g, "").trim();
+
+  if (!normalized) {
+    return true;
+  }
+
+  if (looksLikeStructuredLabel(normalized)) {
+    return false;
+  }
+
+  if (/^[0-9]+$/.test(normalized)) {
+    return true;
+  }
+
+  return normalized.length <= 18 && normalized.split(/\s+/).length <= 2;
+}
+
+function sanitizeLooseListEntrySafe(value: unknown) {
+  return sanitizeLooseListEntry(value)
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'")
+    .trim();
+}
+
+function cleanMergedBullet(value: string) {
+  return trimAtWordBoundary(
+    value
+      .replace(/\s+([,.;:!?])/g, "$1")
+      .replace(/\(\s+/g, "(")
+      .replace(/\s+\)/g, ")")
+      .replace(/"{2,}/g, '"')
+      .replace(/'{2,}/g, "'")
+      .replace(/\s+/g, " ")
+      .trim(),
+    220,
+  );
+}
+
+function shouldAppendLooseFragment(previous: string, current: string) {
+  if (!previous) {
+    return false;
+  }
+
+  if (
+    previous.endsWith(":") ||
+    previous.endsWith("/") ||
+    previous.endsWith("-") ||
+    /["']$/.test(previous)
+  ) {
+    return true;
+  }
+
+  const quoteCount = (previous.match(/["']/g) ?? []).length;
+  if (quoteCount % 2 === 1) {
+    return true;
+  }
+
+  if (looksLikeLooseFragment(current)) {
+    return true;
+  }
+
+  return /^[a-zÃ¡Ã©Ã­Ã³ÃºÃ±]/i.test(current) && previous.split(/\s+/).length <= 4;
+}
+
+export function normalizeLooseBulletList(value: unknown, maxItems = 8) {
   if (!Array.isArray(value)) {
-    return [
-      `Idea central ${index + 1}`,
-      "Dato o argumento de soporte",
-      "Implicación práctica para la audiencia",
-    ];
+    return [] as string[];
   }
 
-  const cleaned = value
-    .filter((item): item is string => typeof item === "string")
-    .map((item) => item.replace(/\s+/g, " ").trim())
-    .filter(Boolean)
-    .slice(0, 5);
+  const cleanedEntries = value
+    .map((item) => sanitizeLooseListEntrySafe(item))
+    .filter(Boolean);
 
-  while (cleaned.length < 3) {
-    cleaned.push(
-      cleaned.length === 0
-        ? `Idea central ${index + 1}`
-        : cleaned.length === 1
-          ? "Dato o argumento de soporte"
-          : "Implicación práctica para la audiencia",
-    );
+  if (cleanedEntries.length === 0) {
+    return [] as string[];
   }
 
-  return cleaned;
+  const fragmented =
+    cleanedEntries.length >= 6 &&
+    cleanedEntries.filter((item) => looksLikeLooseFragment(item)).length >= 3;
+
+  if (!fragmented) {
+    return cleanedEntries.map((item) => cleanMergedBullet(item)).slice(0, maxItems);
+  }
+
+  const merged: string[] = [];
+  let buffer = "";
+
+  for (const entry of cleanedEntries) {
+    if (!buffer) {
+      buffer = entry;
+      continue;
+    }
+
+    if (shouldAppendLooseFragment(buffer, entry)) {
+      buffer = `${buffer} ${entry}`.replace(/\s+/g, " ").trim();
+      continue;
+    }
+
+    merged.push(cleanMergedBullet(buffer));
+    buffer = entry;
+  }
+
+  if (buffer) {
+    merged.push(cleanMergedBullet(buffer));
+  }
+
+  return merged.filter(Boolean).slice(0, maxItems);
 }
 
 function bulletsFromBlocks(value: unknown) {
@@ -129,12 +264,52 @@ function bulletsFromBlocks(value: unknown) {
   return value
     .flatMap((block) => {
       const typedBlock = block as RendererBlock;
-      return typedBlock.items ?? [];
+      const title = trimAtWordBoundary(
+        (typedBlock.titulo_bloque ?? "").replace(/\s+/g, " ").trim(),
+        80,
+      );
+      const items = normalizeLooseBulletList(typedBlock.items ?? [], 12).map((item) =>
+        trimAtWordBoundary(item, 160),
+      );
+
+      if (!title && items.length === 0) {
+        return [];
+      }
+
+      if (title) {
+        if (items.length === 0) {
+          return [title];
+        }
+
+        if (typedBlock.tipo === "tabla" && items.length >= 4) {
+          return items;
+        }
+
+        if (items.length >= 4) {
+          return [
+            trimAtWordBoundary(`${title}: ${items[0] ?? ""}`, 220),
+            ...items.slice(1),
+          ];
+        }
+
+        return [trimAtWordBoundary(`${title}: ${items.join(" · ")}`, 220)];
+      }
+
+      if (
+        (items.length <= 2 &&
+          (looksLikeStructuredLabel(items[0] ?? "") ||
+            items.every((item) => item.length <= 72))) ||
+        (items.length === 3 && looksLikeStructuredLabel(items[0] ?? ""))
+      ) {
+        return [trimAtWordBoundary(items.join(" · "), 220)];
+      }
+
+      return items;
     })
     .filter((item): item is string => typeof item === "string")
     .map((item) => item.replace(/\s+/g, " ").trim())
     .filter(Boolean)
-    .slice(0, 5);
+    .slice(0, 8);
 }
 
 function fallbackSlide(index: number, totalSlides: number): PresentationSlide {
@@ -171,13 +346,14 @@ function fallbackSlide(index: number, totalSlides: number): PresentationSlide {
   }
 
   return {
-    title: `Punto clave ${index + 1}`,
-    subtitle: "Desarrollo del argumento principal",
-    keyMessage: "Cada slide debe resolver una idea importante sin saturar texto.",
+    title: "Desarrollo del tema",
+    subtitle: "Concepto, ejemplo y aplicación",
+    keyMessage:
+      "Cada slide debe explicar una idea útil con contexto, ejemplo y valor práctico.",
     bullets: [
-      "Un hallazgo o argumento principal",
-      "Una evidencia o ejemplo concreto",
-      "Una consecuencia o recomendación útil",
+      "Concepto principal del apartado",
+      "Ejemplo o evidencia relevante",
+      "Aplicación práctica para la audiencia",
     ],
     visualIdea: "Composición con titular fuerte y apoyo visual simple",
     speakerNotes:
@@ -193,7 +369,10 @@ export function estimateGenerationCost(
     parsedTextLength?: number;
   },
 ): CostEstimate {
-  const slideCount = Math.min(40, Math.max(10, payload.slideCount || 10));
+  const slideCount = Math.min(
+    MAX_SLIDES,
+    Math.max(MIN_SLIDES, payload.slideCount || MIN_SLIDES),
+  );
   const topicLength = payload.topic.trim().length;
   const purposeLength = payload.purpose.trim().length;
   const fileChars = payload.parsedTextLength ?? 0;
@@ -266,39 +445,56 @@ export function normalizePresentationPlan(
       ? (rawValue as Record<string, unknown>)
       : {};
 
-  const slideCount = Math.min(40, Math.max(10, payload.slideCount));
+  const slideCount = Math.min(
+    MAX_SLIDES,
+    Math.max(MIN_SLIDES, payload.slideCount),
+  );
   const style = VISUAL_STYLE_MAP[payload.visualStyle];
-  const rawSlides = Array.isArray(raw.slides) ? raw.slides : [];
+  const rawSlides = Array.isArray(raw.slides)
+    ? raw.slides
+        .filter(
+          (slide): slide is Record<string, unknown> =>
+            Boolean(slide) && typeof slide === "object",
+        )
+        .slice(0, slideCount)
+    : [];
+  const sourceSlides = rawSlides.length > 0 ? rawSlides : [{}];
   const slides: PresentationSlide[] = [];
 
-  for (let index = 0; index < slideCount; index += 1) {
-    const candidate =
-      rawSlides[index] && typeof rawSlides[index] === "object"
-        ? (rawSlides[index] as Record<string, unknown>)
-        : {};
-    const fallback = fallbackSlide(index, slideCount);
+  for (let index = 0; index < sourceSlides.length; index += 1) {
+    const candidate = sourceSlides[index]!;
+    const fallback = fallbackSlide(index, sourceSlides.length);
+    const normalizedBullets = toBulletList(
+      candidate.bullets ??
+        bulletsFromBlocks(
+          (candidate.contenido as { bloques?: RendererBlock[] } | undefined)
+            ?.bloques,
+        ),
+    );
 
     slides.push({
-      title: toSentence(candidate.title ?? candidate.titulo, fallback.title),
+      kind:
+        typeof candidate.type === "string"
+          ? candidate.type
+          : typeof candidate.tipo === "string"
+            ? candidate.tipo
+            : undefined,
+      title: toSentence(candidate.title ?? candidate.titulo, fallback.title, 110),
       subtitle: toSentence(
         candidate.subtitle ?? candidate.subtitulo,
         fallback.subtitle,
+        160,
       ),
       keyMessage: toSentence(
         candidate.keyMessage ?? candidate.mensaje_principal,
         fallback.keyMessage,
+        260,
       ),
-      bullets: toBulletList(
-        candidate.bullets ??
-          bulletsFromBlocks(
-            (candidate.contenido as { bloques?: RendererBlock[] } | undefined)
-              ?.bloques,
-          ),
-        index,
-      ),
+      bullets: normalizedBullets,
       visualIdea: toSentence(
         candidate.visualIdea ?? candidate.analogia,
         fallback.visualIdea,
+        220,
       ),
       speakerNotes: toSentence(
         candidate.speakerNotes ??
@@ -310,6 +506,7 @@ export function normalizePresentationPlan(
             .map((block) => block.nota_docente)
             .find((note) => typeof note === "string" && note.trim()),
         fallback.speakerNotes,
+        600,
       ),
     });
   }
@@ -322,13 +519,15 @@ export function normalizePresentationPlan(
     presentationTitle: toSentence(
       raw.presentationTitle ?? raw.titulo_presentacion,
       payload.topic,
+      120,
     ),
     presentationSubtitle: toSentence(
       raw.presentationSubtitle ?? raw.subtitulo,
       `Presentacion para audiencia ${payload.audience} con enfoque ${style.label.toLowerCase()}.`,
+      180,
     ),
     audienceLevel: payload.audience,
-    objective: toSentence(raw.objective ?? raw.tema_general, payload.purpose),
+    objective: toSentence(raw.objective ?? raw.tema_general, payload.purpose, 220),
     visualStyle: payload.visualStyle,
     sourceSummary,
     slides,

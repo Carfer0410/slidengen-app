@@ -17,6 +17,7 @@ const EXCEL_TYPES = new Set([
   "application/vnd.ms-excel",
   "text/csv",
 ]);
+const HTML_TYPES = new Set(["text/html", "application/xhtml+xml"]);
 const IMAGE_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -27,6 +28,43 @@ const IMAGE_TYPES = new Set([
 
 function cleanExtractedText(text: string) {
   return limitContextText(text.replace(/\u0000/g, "").trim());
+}
+
+function decodeHtmlEntities(input: string) {
+  return input
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&#(\d+);/g, (_, code: string) =>
+      String.fromCharCode(Number.parseInt(code, 10)),
+    );
+}
+
+function parseHtml(buffer: Buffer, fileName: string, mimeType: string) {
+  const rawHtml = buffer.toString("utf8");
+  const extractedText = cleanExtractedText(
+    decodeHtmlEntities(
+      rawHtml
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+        .replace(/<\/(h\d|p|li|tr|section|article|div|table|thead|tbody|tfoot)>/gi, "\n")
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/[ \t]+\n/g, "\n")
+        .replace(/\n{3,}/g, "\n\n"),
+    ),
+  );
+
+  return {
+    fileName,
+    mimeType,
+    status: "parsed",
+    summary: `HTML procesado: ${fileName}. Se extrajo texto estructurado de la guia para apoyar la generacion.`,
+    extractedText,
+  } satisfies ParsedFileContext;
 }
 
 async function parsePdf(buffer: Buffer, fileName: string, mimeType: string) {
@@ -109,6 +147,10 @@ export async function parseUploadedFile(
     return parseWorkbook(buffer, file.name, mimeType);
   }
 
+  if (HTML_TYPES.has(mimeType) || [".html", ".htm"].includes(extension)) {
+    return parseHtml(buffer, file.name, mimeType);
+  }
+
   if (
     WORD_TYPES.has(mimeType) ||
     extension === ".docx" ||
@@ -127,5 +169,5 @@ export async function parseUploadedFile(
     );
   }
 
-  throw new Error("Formato no soportado. Usa PDF, Excel, Word o imagen.");
+  throw new Error("Formato no soportado. Usa PDF, HTML, Excel, Word o imagen.");
 }

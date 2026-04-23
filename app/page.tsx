@@ -2,7 +2,11 @@
 
 import { useState, type ChangeEvent, type FormEvent } from "react";
 
-import type { ParsedFileContext, VisualStyleId } from "@/lib/presentation-types";
+import type {
+  ParsedFileContext,
+  StructurePresetId,
+  VisualStyleId,
+} from "@/lib/presentation-types";
 
 type AudienceOption = "basic" | "intermediate" | "advanced";
 
@@ -71,6 +75,8 @@ export default function Home() {
   const [audience, setAudience] = useState<AudienceOption>("intermediate");
   const [purpose, setPurpose] = useState("");
   const [visualStyle, setVisualStyle] = useState<VisualStyleId>("DARK_TECH");
+  const [structurePreset, setStructurePreset] =
+    useState<StructurePresetId>("CEANCOL_CLASS");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [parsedFile, setParsedFile] = useState<ParsedFileContext | null>(null);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
@@ -138,6 +144,7 @@ export default function Home() {
           audience,
           purpose,
           visualStyle,
+          structurePreset,
           fileContext: currentParsedFile,
         }),
       });
@@ -227,7 +234,7 @@ export default function Home() {
               <input
                 type="range"
                 min={10}
-                max={40}
+                max={50}
                 value={slideCount}
                 onChange={(event) => setSlideCount(Number(event.target.value))}
                 className="w-full"
@@ -267,11 +274,29 @@ export default function Home() {
 
           <label className="grid gap-2">
             <span className="text-sm font-medium text-slate-700">
+              Estructura de clase
+            </span>
+            <select
+              value={structurePreset}
+              onChange={(event) =>
+                setStructurePreset(event.target.value as StructurePresetId)
+              }
+              className="rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-slate-500"
+            >
+              <option value="CEANCOL_CLASS">
+                CEANCOL Jornada (como Jornada 1)
+              </option>
+              <option value="STANDARD">Estructura estándar</option>
+            </select>
+          </label>
+
+          <label className="grid gap-2">
+            <span className="text-sm font-medium text-slate-700">
               Upload de archivo
             </span>
             <input
               type="file"
-              accept=".pdf,.xlsx,.docx"
+              accept=".pdf,.htm,.html,.xlsx,.docx"
               onChange={handleFileChange}
               className="rounded-2xl border border-slate-300 px-4 py-3 file:mr-4 file:rounded-full file:border-0 file:bg-slate-900 file:px-4 file:py-2 file:text-sm file:font-medium file:text-white"
             />

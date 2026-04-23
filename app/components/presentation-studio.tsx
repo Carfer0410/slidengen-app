@@ -12,6 +12,7 @@ import type {
   AudienceLevel,
   ParsedFileContext,
   PresentationPlan,
+  StructurePresetId,
   VisualStyleId,
 } from "@/lib/presentation-types";
 import {
@@ -27,6 +28,7 @@ const initialForm = {
   audience: "intermediate" as AudienceLevel,
   purpose: "",
   visualStyle: "DARK_TECH" as VisualStyleId,
+  structurePreset: "CEANCOL_CLASS" as StructurePresetId,
 };
 
 function formatUsd(value: number) {
@@ -337,12 +339,12 @@ export function PresentationStudio() {
                       <span className="rounded-full bg-slate-900 px-3 py-1 font-semibold text-white">
                         {form.slideCount}
                       </span>
-                      <span>40</span>
+                      <span>50</span>
                     </div>
                     <input
                       type="range"
                       min={10}
-                      max={40}
+                      max={50}
                       value={form.slideCount}
                       onChange={(event) =>
                         setForm((current) => ({
@@ -392,6 +394,27 @@ export function PresentationStudio() {
                     className="rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-950 outline-none transition focus:border-slate-400 focus:bg-white"
                   />
                 </label>
+
+                <label className="grid gap-2">
+                  <span className="text-sm font-medium text-slate-700">
+                    Estructura de clase
+                  </span>
+                  <select
+                    value={form.structurePreset}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        structurePreset: event.target.value as StructurePresetId,
+                      }))
+                    }
+                    className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-slate-400"
+                  >
+                    <option value="CEANCOL_CLASS">
+                      CEANCOL Jornada (como Jornada 1)
+                    </option>
+                    <option value="STANDARD">Estructura estándar</option>
+                  </select>
+                </label>
               </section>
 
               <section className="grid gap-4 rounded-[1.7rem] border border-slate-200 bg-slate-50/80 p-4">
@@ -405,17 +428,17 @@ export function PresentationStudio() {
                     </h3>
                   </div>
                   <p className="text-sm text-slate-500">
-                    PDF, Excel, Word o imagen
+                    PDF, HTML, Excel, Word o imagen
                   </p>
                 </div>
 
                 <label className="grid gap-2">
-                  <input
-                    type="file"
-                    accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,image/*"
-                    onChange={handleFileChange}
-                    className="block w-full rounded-3xl border border-dashed border-slate-300 bg-white px-4 py-4 text-sm text-slate-700 file:mr-4 file:rounded-full file:border-0 file:bg-slate-900 file:px-4 file:py-2 file:text-sm file:font-semibold file:text-white"
-                  />
+                    <input
+                      type="file"
+                      accept=".pdf,.htm,.html,.doc,.docx,.xls,.xlsx,.csv,image/*"
+                      onChange={handleFileChange}
+                      className="block w-full rounded-3xl border border-dashed border-slate-300 bg-white px-4 py-4 text-sm text-slate-700 file:mr-4 file:rounded-full file:border-0 file:bg-slate-900 file:px-4 file:py-2 file:text-sm file:font-semibold file:text-white"
+                    />
                 </label>
 
                 {selectedFile ? (
