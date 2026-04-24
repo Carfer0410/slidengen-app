@@ -83,6 +83,7 @@ export function PresentationStudio() {
   const [generatedJson, setGeneratedJson] = useState<unknown | null>(null);
   const [phase, setPhase] = useState<RunPhase>("idle");
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
   const [serverUsage, setServerUsage] = useState<{
     inputTokens: number;
     outputTokens: number;
@@ -108,6 +109,7 @@ export function PresentationStudio() {
   async function parseFile(nextFile: File) {
     setPhase("parsing");
     setError(null);
+    setWarning(null);
 
     const formData = new FormData();
     formData.append("file", nextFile);
@@ -156,11 +158,13 @@ export function PresentationStudio() {
     setSelectedFile(null);
     setParsedFile(null);
     setError(null);
+    setWarning(null);
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
+    setWarning(null);
 
     if (!form.topic.trim() || !form.purpose.trim()) {
       setError("Completa el tema y el proposito antes de generar.");
@@ -195,6 +199,7 @@ export function PresentationStudio() {
         jsonData: unknown;
         plan: PresentationPlan;
         usage?: { inputTokens: number; outputTokens: number };
+        warning?: string | null;
       };
 
       startTransition(() => {
@@ -202,6 +207,10 @@ export function PresentationStudio() {
         setGeneratedPlan(generated.plan);
         setServerUsage(generated.usage ?? null);
       });
+
+      if (generated.warning) {
+        setWarning(generated.warning);
+      }
 
       setPhase("building");
 
@@ -571,6 +580,11 @@ export function PresentationStudio() {
               {error ? (
                 <div className="rounded-3xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
                   {error}
+                </div>
+              ) : null}
+              {warning ? (
+                <div className="rounded-3xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                  {warning}
                 </div>
               ) : null}
             </div>

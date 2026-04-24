@@ -10,7 +10,7 @@ import type {
 
 type AudienceOption = "basic" | "intermediate" | "advanced";
 
-const COST_LABEL = "Costo estimado: ~$0.006 USD por generación";
+const COST_LABEL = "Costo estimado: ~$0.006 USD por generacion";
 
 type GenerationUsage = {
   inputTokens: number;
@@ -39,9 +39,9 @@ function formatUsd(value: number) {
 function getStyleDescription(style: VisualStyleId) {
   switch (style) {
     case "DARK_TECH":
-      return "oscuro tecnológico";
+      return "oscuro tecnologico";
     case "ACADEMIC_LIGHT":
-      return "académico claro";
+      return "academico claro";
     case "MODERN_TECH":
       return "moderno naranja";
     case "MINIMAL":
@@ -82,7 +82,10 @@ export default function Home() {
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [downloadName, setDownloadName] = useState("presentacion.pptx");
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [status, setStatus] = useState("Completa el formulario para generar la presentación.");
+  const [warning, setWarning] = useState<string | null>(null);
+  const [status, setStatus] = useState(
+    "Completa el formulario para generar la presentacion.",
+  );
   const [error, setError] = useState<string | null>(null);
   const [lastUsage, setLastUsage] = useState<GenerationUsage | null>(null);
 
@@ -113,16 +116,17 @@ export default function Home() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
+    setWarning(null);
     setLastUsage(null);
 
     if (!topic.trim() || !purpose.trim()) {
-      setError("Debes completar el tema y el propósito.");
+      setError("Debes completar el tema y el proposito.");
       return;
     }
 
     try {
       setIsSubmitting(true);
-      setStatus("Preparando información...");
+      setStatus("Preparando informacion...");
 
       let currentParsedFile = parsedFile;
 
@@ -157,10 +161,15 @@ export default function Home() {
         jsonData: unknown;
         plan: { visualStyle?: VisualStyleId };
         usage?: GenerationUsage;
+        warning?: string | null;
       };
 
       if (generated.usage) {
         setLastUsage(generated.usage);
+      }
+
+      if (generated.warning) {
+        setWarning(generated.warning);
       }
 
       setStatus("Construyendo archivo .pptx...");
@@ -190,14 +199,18 @@ export default function Home() {
       setDownloadName(
         extractFilename(buildResponse.headers.get("content-disposition")),
       );
-      setStatus("Presentación generada correctamente.");
+      setStatus(
+        generated.warning
+          ? "Presentacion generada con advertencias."
+          : "Presentacion generada correctamente.",
+      );
     } catch (nextError) {
       setError(
         nextError instanceof Error
           ? nextError.message
-          : "No fue posible generar la presentación.",
+          : "No fue posible generar la presentacion.",
       );
-      setStatus("Ocurrió un problema durante la generación.");
+      setStatus("Ocurrio un problema durante la generacion.");
     } finally {
       setIsSubmitting(false);
     }
@@ -216,7 +229,7 @@ export default function Home() {
         <form onSubmit={handleSubmit} className="mt-8 grid gap-6">
           <label className="grid gap-2">
             <span className="text-sm font-medium text-slate-700">
-              Tema de la presentación
+              Tema de la presentacion
             </span>
             <textarea
               value={topic}
@@ -228,7 +241,7 @@ export default function Home() {
 
           <label className="grid gap-2">
             <span className="text-sm font-medium text-slate-700">
-              Número de diapositivas
+              Numero de diapositivas
             </span>
             <div className="flex items-center gap-4">
               <input
@@ -254,7 +267,7 @@ export default function Home() {
               }
               className="rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-slate-500"
             >
-              <option value="basic">Básico</option>
+              <option value="basic">Basico</option>
               <option value="intermediate">Intermedio</option>
               <option value="advanced">Avanzado</option>
             </select>
@@ -262,7 +275,7 @@ export default function Home() {
 
           <label className="grid gap-2">
             <span className="text-sm font-medium text-slate-700">
-              Propósito (ej: clase de 5 horas)
+              Proposito (ej: clase de 5 horas)
             </span>
             <input
               type="text"
@@ -286,7 +299,7 @@ export default function Home() {
               <option value="CEANCOL_CLASS">
                 CEANCOL Jornada (como Jornada 1)
               </option>
-              <option value="STANDARD">Estructura estándar</option>
+              <option value="STANDARD">Estructura estandar</option>
             </select>
           </label>
 
@@ -341,7 +354,7 @@ export default function Home() {
             disabled={isSubmitting}
             className="rounded-2xl bg-slate-900 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-400"
           >
-            {isSubmitting ? "Generando..." : "Generar Presentación"}
+            {isSubmitting ? "Generando..." : "Generar Presentacion"}
           </button>
         </form>
 
@@ -350,13 +363,18 @@ export default function Home() {
           {lastUsage && actualCost !== null ? (
             <div className="rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
               <p className="font-medium">
-                Costo real de la Ãºltima generaciÃ³n: {formatUsd(actualCost)}
+                Costo real de la ultima generacion: {formatUsd(actualCost)}
               </p>
               <p className="mt-1 text-sky-800">
                 Tokens de entrada: {lastUsage.inputTokens.toLocaleString("en-US")}{" "}
                 | Tokens de salida: {lastUsage.outputTokens.toLocaleString("en-US")}
               </p>
             </div>
+          ) : null}
+          {warning ? (
+            <p className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+              {warning}
+            </p>
           ) : null}
           {error ? (
             <p className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">

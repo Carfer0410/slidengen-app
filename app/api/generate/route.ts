@@ -1076,6 +1076,13 @@ async function completeMissingSlides(
   return mergedJson;
 }
 
+function buildPartialGenerationWarning(
+  generatedSlideCount: number,
+  requestedSlideCount: number,
+) {
+  return `Se generaron ${generatedSlideCount} de ${requestedSlideCount} slides. La app conservara y entregara este avance para que no pierdas el resultado aunque los tokens ya se hayan consumido.`;
+}
+
 function extractJsonSlice(rawText: string) {
   const jsonStart = rawText.indexOf("{");
   const jsonEnd = rawText.lastIndexOf("}") + 1;
@@ -1887,18 +1894,25 @@ export async function POST(request: Request) {
     let rawJson = await parseClaudeJson(initialGeneration.rawText);
     rawJson = await completeMissingSlides(rawJson, payload, usageTotals);
 
-    const generatedSlides = extractGeneratedSlides(rawJson);
+    const generatedSlides = normalizeUsableSlides(
+      extractGeneratedSlides(rawJson),
+      payload,
+    ).slice(0, payload.slideCount);
 
-    if (generatedSlides.length < payload.slideCount) {
+    rawJson = replaceSlidesInRawJson(rawJson, generatedSlides);
+
+    if (generatedSlides.length === 0) {
       return NextResponse.json(
         {
-          error: `Solo se pudieron generar ${generatedSlides.length} slides con contenido real de ${payload.slideCount} solicitados. No se devolvieron slides de relleno. Intenta reducir la cantidad o vuelve a generar.`,
+          error:
+            "Claude no devolvio slides utilizables para construir la presentacion.",
         },
         { status: 502 },
       );
     }
 
     const plan = normalizePresentationPlan(rawJson, payload);
+    const partial = generatedSlides.length < payload.slideCount;
 
     return NextResponse.json({
       jsonData: rawJson,
@@ -1906,6 +1920,15 @@ export async function POST(request: Request) {
       usage: usageTotals,
       estimate,
       model: MODEL_NAME,
+      partial,
+      requestedSlideCount: payload.slideCount,
+      generatedSlideCount: generatedSlides.length,
+      warning: partial
+        ? buildPartialGenerationWarning(
+            generatedSlides.length,
+            payload.slideCount,
+          )
+        : null,
     });
   } catch (error) {
     const message =
